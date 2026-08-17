@@ -2,6 +2,10 @@
   "$schema": "https://app.kilo.ai/config.json",
   "indexing": {
     "enabled": false,
-    "provider": "openai-compatible"
+    "provider": "ollama",
+    "openai-compatible": {
+      "apiKey": "sk-37abc5fc0820edfb-2aickb-9f1d0364",
+      "baseUrl": "http://localhost:20128/v1"
+    }
   }
 }
