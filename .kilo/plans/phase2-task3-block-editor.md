@@ -42,19 +42,18 @@ already in `package.json`. No `BlockEditor` yet.
      CodeEditor's selector `JSON.stringify(s.macro, null, 2)` fires → editor syncs via
      ref-flag logic.
    - No circular loops: CodeEditor uses a ref-flag to suppress its own `onChange` when
-     syncing from store; BlockEditor uses a similar guard (effect dependency on `steps`
-     length/ids) to only push to store on user action.
+     syncing from store; BlockEditor uses `useCallback` with `applyNodeChanges` and a
+     `steps`/`nodes` dependency in a `useEffect` to sync from store, pushing to store
+     only on user-initiated node deletion.
 
 2. **React Flow version**: `reactflow@11.11.4` (v11 API). Uses `ReactFlow`, `Background`,
    `Controls`, `MiniMap` (optional), `useNodesState`, `useEdgesState`, `addEdge`,
    `Node`, `Edge`, `Handle`, `Position`. Node types: custom `MacroNode`.
 
-3. **Vertical layout**: React Flow's `Layout` component or simple algorithm. Since steps
-   are strictly ordered (no branching yet — `next` is ignored), a simple vertical stack
-   with `150px` spacing is sufficient. Use React Flow's built-in `Layout` with
-   `Dagre` (optional dependency) or implement a trivial layout: nodes[i].position = { x:
-   100, y: i * 150 }. For minimal deps, do a custom layout in a `useEffect` on `steps`
-   change.
+3. **Vertical layout**: Since steps are strictly ordered (no branching yet — `next` is
+   ignored), a simple vertical stack with `150px` spacing is sufficient. Use a custom
+   layout in a `useEffect` on `steps` change: `nodes[i].position = { x: 100, y: i * 150 }`.
+   No Dagre dependency needed.
 
 4. **Node representation**: One node per `Step`. Display label:
    - `mouse_click` → "Mouse Click: ({x}, {y}) [{button}]"
@@ -65,13 +64,13 @@ already in `package.json`. No `BlockEditor` yet.
    Nodes are **non-editable** for params this task (Phase 4). Only delete is allowed.
 
 4. **Two-way sync detail**:
-   - **CodeEditor → BlockEditor**: When store `macro` changes, CodeEditor's `jsonString`
-     selector fires, local `json` updates via ref-guard, editor shows new JSON.
-     BlockEditor selects `steps` from store; on `steps` change, it updates its internal
-     `nodes` (via `setNodes`) with the new step list.
-   - **BlockEditor → CodeEditor**: User deletes node → `onNodesChange` calls
-     `setSteps(nodes.map(n => n.data.step))` → store `macro.steps` updates → CodeEditor
-     selector fires → editor syncs via ref-guard.
+   - **CodeEditor → BlockEditor**: When store `steps` changes (including parameter updates
+     like `delay_ms`), a `useEffect` with `[steps]` dependency rebuilds nodes/edges via
+     `setNodes(buildNodes(steps))` / `setEdges(buildEdges(steps))`.
+   - **BlockEditor → CodeEditor**: User deletes node → `onNodesChange` (implemented with
+     `useCallback` + `applyNodeChanges`) filters removed IDs → calls
+     `setSteps(remainingSteps)` → store `macro.steps` updates → CodeEditor's selector
+     fires → editor syncs via ref-guard.
 
 ---
 
@@ -144,10 +143,43 @@ const initialEdges = steps.slice(0, -1).map((_, i) => ({
 `const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);`
 
 **Two-way sync guards**:
-- Sync FROM store: `useEffect(() => { setNodes(buildNodes(steps)); setEdges(buildEdges(steps)); }, [steps.map(s => s.id).join(',')]);`
-  Compare by `steps` length + ids to avoid re-layout on unrelated store changes.
-- Sync TO store: `const onNodesChange: OnNodesChange = (changes) => { onNodesChange(changes); const newNodes = applyNodeChanges(changes, nodes); if (changes.some(c => c.type === 'remove')) { const remainingSteps = newNodes.map(n => n.data.step); useMacroStore.getState().setSteps(remainingSteps); } };`
-  Only push to store on `remove` (delete). `onEdgesChange` no-op (edges auto-reconnect in layout).
+- **Sync FROM store (CodeEditor → BlockEditor)**: When the store's `steps` array changes
+  (including parameter updates like `delay_ms`), rebuild nodes/edges. Use the full `steps`
+  array as the dependency so parameter edits in Monaco also trigger a rebuild:
+  ```tsx
+  useEffect(() => {
+    setNodes(buildNodes(steps));
+    setEdges(buildEdges(steps));
+  }, [steps, setNodes, setEdges]);
+  ```
+  Using `steps` directly (or `JSON.stringify(steps)`) as the dependency ensures parameter
+  changes (e.g., editing `delay_ms` in Monaco) also trigger a layout rebuild, not just
+  additions/removals.
+
+- **Sync TO store (BlockEditor → CodeEditor)**: Handle node deletion via `onNodesChange`
+  **without recursive self-invocation**. Use `useCallback` with `applyNodeChanges`:
+  ```tsx
+  import { NodeChange, applyNodeChanges } from 'reactflow';
+
+  const onNodesChange = useCallback((changes: NodeChange[]) => {
+    // Apply changes to local React Flow state
+    setNodes((nds) => applyNodeChanges(changes, nds));
+
+    // If a node was deleted, push the remaining steps to the Zustand store
+    if (changes.some(c => c.type === 'remove')) {
+      const removedIds = changes
+        .filter(c => c.type === 'remove')
+        .map(c => c.id);
+      // Use the latest `nodes` state to filter out deleted ones
+      const remainingSteps = nodes
+        .filter(n => !removedIds.includes(n.id))
+        .map(n => n.data.step);
+      useMacroStore.getState().setSteps(remainingSteps);
+    }
+  }, [nodes, setNodes]);
+  ```
+  - `onNodesChange` only pushes to store on `remove` events (delete key or context menu).
+  - `onEdgesChange` is a no-op — edges are rebuilt from `steps` order on the next store sync.
 
 **Render**:
 ```tsx
@@ -253,11 +285,14 @@ import 'reactflow/dist/style.css';
 - **React Flow v11 API**: `useNodesState`/`useEdgesState` return `[nodes, setNodes,
   onNodesChange]`. `applyNodeChanges`/`applyEdgeChanges` imported from `reactflow`.
   Ensure imports match v11.
-- **Sync loop prevention**: Both editors use "ref-guard" pattern (CodeEditor uses
-  `syncingRef`; BlockEditor uses `steps` identity check via `steps.map(s => s.id).join(',')`
-  in `useEffect` deps). This prevents infinite store↔UI cycles.
-- **`onNodesChange` import**: `import { applyNodeChanges } from 'reactflow'`.
+- **Sync loop prevention**: CodeEditor uses a ref-flag (`syncingRef`); BlockEditor uses
+  `useEffect` with `[steps]` dependency (full array, not just IDs) for store→UI sync, and
+  `useCallback` + `applyNodeChanges` with `[nodes, setNodes]` deps for UI→store sync.
+  This prevents infinite store↔UI cycles.
+- **`onNodesChange` import**: `import { NodeChange, applyNodeChanges } from 'reactflow'`.
 - **Layout on steps change**: The `useEffect` rebuilding nodes/edges from `steps`
   preserves order. No manual layout library needed for linear stack.
 - **`key_release` / `mouse_move`**: Already filtered out in `convertEventsToSteps`, so
   only executable step types appear.
+- **After completing Task 7**, run `npm run tauri dev` to ensure the app launches with the
+  split-pane layout.

@@ -1,5 +1,6 @@
 import Toolbar from "./components/Toolbar";
 import CodeEditor from "./components/editor/CodeEditor";
+import BlockEditor from "./components/editor/BlockEditor";
 
 function App() {
   return (
@@ -8,7 +9,13 @@ function App() {
         <Toolbar />
       </header>
       <main style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        <CodeEditor />
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          <CodeEditor />
+        </div>
+        <div style={{ width: 1, background: '#333' }} />
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          <BlockEditor />
+        </div>
       </main>
     </div>
   );
